@@ -487,6 +487,14 @@ class HTTP1Connection(httputil.HTTPConnection):
     ) -> None:
         if not self.is_client:
             assert isinstance(start_line, httputil.ResponseStartLine)
+            # A status code must be exactly three digits (RFC 9112 section
+            # 4): anything else cannot be parsed back, not even by our own
+            # client (parse_response_start_line requires [0-9]{3}), so a
+            # handler that sets e.g. 99 or 1000 used to emit a malformed
+            # status line on the wire. Fail closed with a 500 instead,
+            # like the reason-phrase check below.
+            if not isinstance(start_line[1], int) or not (100 <= start_line[1] <= 999):
+                raise ValueError("Invalid status code: %r" % (start_line[1],))
             if not isinstance(start_line[2], str) or not (
                 start_line[2] == ""
                 or httputil._ABNF.reason_phrase.fullmatch(start_line[2])

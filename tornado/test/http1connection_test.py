@@ -249,6 +249,54 @@ class HTTP1ConnectionTest(AsyncTestCase):
                     self.assertIn(b"500 Internal Server Error", resp)
 
     @gen_test
+    def test_write_headers_invalid_status_code(self):
+        # A status code must be exactly three digits (RFC 9112 section 4):
+        # our own client rejects anything else, so the server must not
+        # emit it. Out-of-range codes fail closed with a 500, like an
+        # invalid reason phrase.
+        for i, invalid_code in enumerate([0, 99, 1000, -1]):
+            if i > 0:
+                yield self._make_streams()
+            with self.subTest(code=invalid_code):
+                conn = HTTP1Connection(self.server_stream, False)
+
+                class Delegate(HTTPMessageDelegate):
+                    def finish(self):
+                        start_line = httputil.ResponseStartLine(
+                            "HTTP/1.1", invalid_code, "Unknown"
+                        )
+                        conn.write_headers(start_line, httputil.HTTPHeaders())
+                        conn.finish()
+
+                with ExpectLog(gen_log, "Exception in write_headers"):
+                    yield self.client_stream.write(b"GET / HTTP/1.1\r\n\r\n")
+                    yield conn.read_response(Delegate())
+                    resp = yield self.client_stream.read_until_regex(b"\r?\n\r?\n")
+                    self.assertIn(b"500 Internal Server Error", resp)
+
+    @gen_test
+    def test_write_headers_valid_status_code(self):
+        # Boundary codes must still go on the wire unchanged.
+        for i, code in enumerate([100, 200, 404, 599, 999]):
+            if i > 0:
+                yield self._make_streams()
+            with self.subTest(code=code):
+                conn = HTTP1Connection(self.server_stream, False)
+                start_line = httputil.ResponseStartLine("HTTP/1.1", code, "Unknown")
+
+                class Delegate(HTTPMessageDelegate):
+                    def finish(self):
+                        conn.write_headers(
+                            start_line, httputil.HTTPHeaders({"Content-Length": "0"})
+                        )
+                        conn.finish()
+
+                yield self.client_stream.write(b"GET / HTTP/1.1\r\n\r\n")
+                yield conn.read_response(Delegate())
+                resp = yield self.client_stream.read_until_regex(b"\r?\n\r?\n")
+                self.assertIn(("HTTP/1.1 %d Unknown" % code).encode(), resp)
+
+    @gen_test
     def test_write_headers_invalid_header_value_server(self):
         start_line = httputil.ResponseStartLine("HTTP/1.1", 200, "OK")
         # Other invalid characters are rejected by HTTPHeaders; write_headers
