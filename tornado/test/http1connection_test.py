@@ -315,6 +315,49 @@ class HTTP1ConnectionTest(AsyncTestCase):
                     )
 
     @gen_test
+    def test_write_headers_invalid_request_line_client(self):
+        # The client request line was never validated: a method with a
+        # space or control character, or a request target with a space,
+        # control character or fragment, used to go on the wire verbatim.
+        # It must now be rejected the same way the server rejects a
+        # malformed request line (parse_request_start_line).
+        client_conn = HTTP1Connection(self.client_stream, True)
+        for method, target in [
+            ("GE T", "/foo"),
+            ("GET\x01", "/foo"),
+            ("GET\x7f", "/foo"),
+            ("", "/foo"),
+            ("GET", "/pa th"),
+            ("GET", "/foo\x01bar"),
+            ("GET", "/foo#bar"),
+            ("GET", ""),
+        ]:
+            with self.subTest(method=method, target=target):
+                with self.assertRaises(ValueError):
+                    client_conn.write_headers(
+                        httputil.RequestStartLine(method, target, "HTTP/1.1"),
+                        httputil.HTTPHeaders(),
+                    )
+
+    @gen_test
+    def test_write_headers_valid_request_line_client(self):
+        # Nonstandard methods, absolute-form targets (proxies) and
+        # obs-text in the target are all legal and must still pass.
+        client_conn = HTTP1Connection(self.client_stream, True)
+        for method, target in [
+            ("GET", "/"),
+            ("FOO", "/foo?x=1"),
+            ("PURGE", "/a/b"),
+            ("GET", "http://example.com/abs"),
+            ("GET", "/caf\xe9"),
+        ]:
+            with self.subTest(method=method, target=target):
+                client_conn._validate_headers(
+                    httputil.RequestStartLine(method, target, "HTTP/1.1"),
+                    httputil.HTTPHeaders(),
+                )
+
+    @gen_test
     def test_write_headers_valid_reason_phrase(self):
         # The reason phrase grammar (RFC 9112 section 4) allows spaces,
         # tabs, VCHAR and obs-text, and it may be empty. "<" is allowed here

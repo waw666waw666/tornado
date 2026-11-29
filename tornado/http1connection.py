@@ -494,6 +494,23 @@ class HTTP1Connection(httputil.HTTPConnection):
                 raise ValueError(
                     "Illegal characters in reason phrase: %r" % (start_line[2],)
                 )
+        else:
+            # The client side never validated its request line: the method
+            # and request target go on the wire unchecked (only CR/LF is
+            # caught later in _write_headers), so a method containing a
+            # space or a control character, e.g. "GE T" or "GET\x01", was
+            # sent verbatim as a malformed request line. Validate it
+            # against the same grammar the server parses with
+            # (parse_request_start_line), including its rejection of "#"
+            # in the request target, so the client never emits a request
+            # line its own server would reject as malformed.
+            assert isinstance(start_line, httputil.RequestStartLine)
+            if "#" in start_line[1] or not httputil._ABNF.request_line.fullmatch(
+                "%s %s HTTP/1.1" % (start_line[0], start_line[1])
+            ):
+                raise ValueError(
+                    "Illegal characters in request line: %r" % (start_line,)
+                )
         # Header names and values are validated by HTTPHeaders, where the
         # error points at the code that set them. This only protects what
         # goes on the wire, for headers that got past HTTPHeaders some other
